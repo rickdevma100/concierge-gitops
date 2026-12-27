@@ -1,0 +1,5 @@
+tenantSlug: alice
+clientName: "Alice Sharma"
+tier: standard
+domain: "alice.concierge.local"
+createdBy: "onboard-concierge-tenant"
