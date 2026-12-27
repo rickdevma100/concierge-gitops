@@ -19,7 +19,7 @@ llmRouter:
   enabled: true
   localLlmBaseUrl: "http://192.168.2.1:9090/v1"
   localEmbeddingBaseUrl: "http://192.168.2.1:9090/v1"
-  defaultModel: "local-default"
+  defaultModel: "gemma-4-E4B-it-Q4_K_M.gguf"
   maxLocalConcurrency: 2
   perTenantMaxConcurrency: 1
   resources:

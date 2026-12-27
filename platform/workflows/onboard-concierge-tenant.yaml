@@ -27,7 +27,9 @@ spec:
         value: "standard"
         enum: ["standard", "pro"]
       - name: base_domain
-        value: "concierge.example.com"
+        value: "concierge.local"
+      - name: oauth_relay_url
+        value: "https://unmolded-runway-shelve.ngrok-free.dev/oauth/google/complete"
       - name: telegram_bot_token
         value: ""
         description: "Client's dedicated Telegram BotFather token (stored only in OpenBao, never Git)"
@@ -95,6 +97,8 @@ spec:
                   value: "{{workflow.parameters.tier}}"
                 - name: base_domain
                   value: "{{workflow.parameters.base_domain}}"
+                - name: oauth_relay_url
+                  value: "{{workflow.parameters.oauth_relay_url}}"
                 - name: cloud_fallback_enabled
                   value: "{{tasks.provision-openbao.outputs.parameters.cloud_fallback_enabled}}"
 
@@ -348,6 +352,7 @@ spec:
           - name: currency
           - name: tier
           - name: base_domain
+          - name: oauth_relay_url
           - name: cloud_fallback_enabled
       container:
         image: alpine/git:2.45.2
@@ -400,11 +405,15 @@ spec:
             platform:
               openbaoServer: "http://concierge-openbao.concierge-platform.svc.cluster.local:8200"
               minioEndpoint: "http://concierge-minio.concierge-platform.svc.cluster.local:9000"
+              oauthRelayUrl: "{{inputs.parameters.oauth_relay_url}}"
 
             llm:
-              model: "local-default"
-              embeddingModel: "local-embed"
+              model: "gemma-4-E4B-it-Q4_K_M.gguf"
+              embeddingModel: "BAAI/bge-small-en-v1.5"
               cloudFallbackEnabled: {{inputs.parameters.cloud_fallback_enabled}}
+
+            backup:
+              enabled: false
 
             postgres:
               storageSize: ${PG_SIZE}
