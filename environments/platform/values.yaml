@@ -11,6 +11,9 @@ openbao:
 cloudflared:
   enabled: true
   replicas: 1
+  image:
+    repository: cloudflare/cloudflared
+    tag: latest
 
 llmRouter:
   enabled: true
