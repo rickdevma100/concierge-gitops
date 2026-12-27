@@ -15,6 +15,13 @@ spec:
       valuesObject:
         mode: standalone
         replicas: 1
+        image:
+          repository: cgr.dev/chainguard/minio
+          tag: latest
+          pullPolicy: IfNotPresent
+        mcImage:
+          repository: minio/mc
+          tag: latest
         existingSecret: minio-root-creds
         persistence:
           enabled: true

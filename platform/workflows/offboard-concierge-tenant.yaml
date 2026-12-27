@@ -90,14 +90,14 @@ spec:
           - name: SLUG
             value: "{{inputs.parameters.slug}}"
           - name: OPENBAO_ADDR
-            value: "http://openbao.concierge-platform.svc.cluster.local:8200"
+            value: "http://concierge-openbao.concierge-platform.svc.cluster.local:8200"
           - name: OPENBAO_TOKEN
             valueFrom:
               secretKeyRef:
                 name: concierge-openbao-admin
                 key: token
           - name: MINIO_ENDPOINT
-            value: "http://minio.concierge-platform.svc.cluster.local:9000"
+            value: "http://concierge-minio.concierge-platform.svc.cluster.local:9000"
           - name: MINIO_ROOT_USER
             valueFrom:
               secretKeyRef:
@@ -181,7 +181,7 @@ spec:
           - name: slug
           - name: purge_minio_bucket
       container:
-        image: minio/mc:RELEASE.2025-02-21T16-00-46Z
+        image: minio/mc:latest
         command: [sh, -c]
         env:
           - name: SLUG
@@ -189,14 +189,14 @@ spec:
           - name: PURGE_BUCKET
             value: "{{inputs.parameters.purge_minio_bucket}}"
           - name: OPENBAO_ADDR
-            value: "http://openbao.concierge-platform.svc.cluster.local:8200"
+            value: "http://concierge-openbao.concierge-platform.svc.cluster.local:8200"
           - name: OPENBAO_TOKEN
             valueFrom:
               secretKeyRef:
                 name: concierge-openbao-admin
                 key: token
           - name: MINIO_ENDPOINT
-            value: "http://minio.concierge-platform.svc.cluster.local:9000"
+            value: "http://concierge-minio.concierge-platform.svc.cluster.local:9000"
           - name: MINIO_ROOT_USER
             valueFrom:
               secretKeyRef:

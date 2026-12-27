@@ -166,7 +166,7 @@ spec:
         command: [python, -c]
         env:
           - name: OPENBAO_ADDR
-            value: "http://openbao.concierge-platform.svc.cluster.local:8200"
+            value: "http://concierge-openbao.concierge-platform.svc.cluster.local:8200"
           - name: OPENBAO_TOKEN
             valueFrom:
               secretKeyRef:
@@ -255,11 +255,11 @@ spec:
         parameters:
           - name: slug
       container:
-        image: minio/mc:RELEASE.2025-02-21T16-00-46Z
+        image: minio/mc:latest
         command: [sh, -c]
         env:
           - name: MINIO_ENDPOINT
-            value: "http://minio.concierge-platform.svc.cluster.local:9000"
+            value: "http://concierge-minio.concierge-platform.svc.cluster.local:9000"
           - name: MINIO_ROOT_USER
             valueFrom:
               secretKeyRef:
@@ -271,7 +271,7 @@ spec:
                 name: concierge-minio-admin
                 key: rootPassword
           - name: OPENBAO_ADDR
-            value: "http://openbao.concierge-platform.svc.cluster.local:8200"
+            value: "http://concierge-openbao.concierge-platform.svc.cluster.local:8200"
           - name: OPENBAO_TOKEN
             valueFrom:
               secretKeyRef:
@@ -381,6 +381,10 @@ spec:
 
             storageClass: microk8s-hostpath
 
+            platform:
+              openbaoServer: "http://concierge-openbao.concierge-platform.svc.cluster.local:8200"
+              minioEndpoint: "http://concierge-minio.concierge-platform.svc.cluster.local:9000"
+
             llm:
               model: "local-default"
               embeddingModel: "local-embed"
@@ -467,7 +471,7 @@ spec:
           - name: SLUG
             value: "{{inputs.parameters.slug}}"
           - name: OPENBAO_ADDR
-            value: "http://openbao.concierge-platform.svc.cluster.local:8200"
+            value: "http://concierge-openbao.concierge-platform.svc.cluster.local:8200"
           - name: OPENBAO_TOKEN
             valueFrom:
               secretKeyRef:

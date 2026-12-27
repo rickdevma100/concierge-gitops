@@ -2,6 +2,12 @@ namespace: concierge-platform
 baseDomain: concierge.example.com
 ingressClassName: public
 
+openbao:
+  server: "http://concierge-openbao.concierge-platform.svc.cluster.local:8200"
+  kvPath: "secret"
+  authMountPath: "kubernetes"
+  role: "concierge-platform"
+
 cloudflared:
   # Enable after seeding CLOUDFLARE_TUNNEL_TOKEN into OpenBao secret/concierge/platform/runtime
   enabled: false
@@ -35,6 +41,9 @@ oauthRelay:
 
 searxng:
   enabled: true
+  image:
+    repository: searxng/searxng
+    tag: latest
   resources:
     requests:
       cpu: 25m
