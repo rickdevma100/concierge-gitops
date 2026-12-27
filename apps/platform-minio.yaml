@@ -20,7 +20,7 @@ spec:
           tag: latest
           pullPolicy: IfNotPresent
         mcImage:
-          repository: minio/mc
+          repository: cgr.dev/chainguard/minio-client
           tag: latest
         existingSecret: minio-root-creds
         persistence:

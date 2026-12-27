@@ -97,7 +97,7 @@ spec:
                 name: concierge-openbao-admin
                 key: token
           - name: MINIO_ENDPOINT
-            value: "http://concierge-minio.concierge-platform.svc.cluster.local:9000"
+            value: "concierge-minio.concierge-platform.svc.cluster.local:9000"
           - name: MINIO_ROOT_USER
             valueFrom:
               secretKeyRef:
@@ -111,9 +111,8 @@ spec:
         args:
           - |
             set -e
-            apk add --no-cache curl jq >/dev/null
-            curl -fsSL https://dl.min.io/client/mc/release/linux-amd64/mc -o /tmp/mc
-            chmod +x /tmp/mc
+            apk add --no-cache python3 py3-pip curl jq >/dev/null
+            pip3 install --break-system-packages --no-cache-dir -q minio
 
             NS="concierge-${SLUG}"
             TS=$(date -u +%Y%m%dT%H%M%SZ)
@@ -122,11 +121,21 @@ spec:
 
             PGPASSWORD="$PG_PW" pg_dump -h "postgres.${NS}.svc.cluster.local" -U concierge -d concierge -Fc -f "/tmp/final-pg-${TS}.dump"
 
-            /tmp/mc --config-dir /tmp/.mc alias set admin "$MINIO_ENDPOINT" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"
-            /tmp/mc --config-dir /tmp/.mc mb --ignore-existing admin/concierge-archives
-            /tmp/mc --config-dir /tmp/.mc cp "/tmp/final-pg-${TS}.dump" "admin/concierge-archives/${SLUG}/${TS}/postgres.dump"
-            /tmp/mc --config-dir /tmp/.mc mirror --overwrite "admin/${NS}" "admin/concierge-archives/${SLUG}/${TS}/bucket-mirror" || true
-            echo "Archived final snapshot to s3://concierge-archives/${SLUG}/${TS}/"
+            TS="$TS" python3 - <<'PY'
+            import os
+            from minio import Minio
+            client = Minio(
+                os.environ["MINIO_ENDPOINT"],
+                access_key=os.environ["MINIO_ROOT_USER"],
+                secret_key=os.environ["MINIO_ROOT_PASSWORD"],
+                secure=False,
+            )
+            if not client.bucket_exists("concierge-archives"):
+                client.make_bucket("concierge-archives")
+            slug, ts = os.environ["SLUG"], os.environ["TS"]
+            client.fput_object("concierge-archives", f"{slug}/{ts}/postgres.dump", f"/tmp/final-pg-{ts}.dump")
+            print(f"Archived final Postgres snapshot to s3://concierge-archives/{slug}/{ts}/postgres.dump")
+            PY
 
     - name: gitops-remove-step
       inputs:
@@ -181,7 +190,7 @@ spec:
           - name: slug
           - name: purge_minio_bucket
       container:
-        image: minio/mc:latest
+        image: python:3.12-slim
         command: [sh, -c]
         env:
           - name: SLUG
@@ -196,7 +205,7 @@ spec:
                 name: concierge-openbao-admin
                 key: token
           - name: MINIO_ENDPOINT
-            value: "http://concierge-minio.concierge-platform.svc.cluster.local:9000"
+            value: "concierge-minio.concierge-platform.svc.cluster.local:9000"
           - name: MINIO_ROOT_USER
             valueFrom:
               secretKeyRef:
@@ -210,18 +219,42 @@ spec:
         args:
           - |
             set -e
-            NS="concierge-${SLUG}"
-            # Revoke OpenBao K8s auth role, policy, and KV metadata
-            curl -fsS -X DELETE -H "X-Vault-Token: ${OPENBAO_TOKEN}" "${OPENBAO_ADDR}/v1/auth/kubernetes/role/${NS}" || true
-            curl -fsS -X DELETE -H "X-Vault-Token: ${OPENBAO_TOKEN}" "${OPENBAO_ADDR}/v1/sys/policies/acl/${NS}-read" || true
-            curl -fsS -X DELETE -H "X-Vault-Token: ${OPENBAO_TOKEN}" "${OPENBAO_ADDR}/v1/secret/metadata/concierge/${SLUG}/runtime" || true
-            curl -fsS -X DELETE -H "X-Vault-Token: ${OPENBAO_TOKEN}" "${OPENBAO_ADDR}/v1/secret/metadata/concierge/${SLUG}/storage" || true
+            pip install --no-cache-dir -q minio
+            python - <<'PY'
+            import os, urllib.request
+            from minio import Minio
+            from minio.credentials import StaticProvider
+            from minio.minioadmin import MinioAdmin
 
-            # Revoke MinIO scoped IAM user & policy
-            mc --config-dir /tmp/.mc alias set admin "$MINIO_ENDPOINT" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"
-            mc --config-dir /tmp/.mc admin user rm admin "${NS}-sa" || true
-            mc --config-dir /tmp/.mc admin policy rm admin "${NS}-bucket-policy" || true
-            if [ "$PURGE_BUCKET" = "true" ]; then
-              mc --config-dir /tmp/.mc rb --force "admin/${NS}" || true
-            fi
-            echo "Revoked OpenBao secrets/policies and MinIO IAM for ${NS}"
+            slug = os.environ["SLUG"]
+            ns = f"concierge-{slug}"
+            bao_addr = os.environ["OPENBAO_ADDR"]
+            bao_tok = os.environ["OPENBAO_TOKEN"]
+
+            for path in (
+                f"auth/kubernetes/role/{ns}",
+                f"sys/policies/acl/{ns}-read",
+                f"secret/metadata/concierge/{slug}/runtime",
+                f"secret/metadata/concierge/{slug}/storage",
+            ):
+                try:
+                    req = urllib.request.Request(f"{bao_addr}/v1/{path}", method="DELETE", headers={"X-Vault-Token": bao_tok})
+                    urllib.request.urlopen(req, timeout=10).read()
+                except Exception:
+                    pass
+
+            admin = MinioAdmin(os.environ["MINIO_ENDPOINT"], StaticProvider(os.environ["MINIO_ROOT_USER"], os.environ["MINIO_ROOT_PASSWORD"]), secure=False)
+            for fn in (lambda: admin.user_remove(f"{ns}-sa"), lambda: admin.policy_remove(f"{ns}-bucket-policy")):
+                try:
+                    fn()
+                except Exception:
+                    pass
+
+            if os.environ.get("PURGE_BUCKET") == "true":
+                client = Minio(os.environ["MINIO_ENDPOINT"], access_key=os.environ["MINIO_ROOT_USER"], secret_key=os.environ["MINIO_ROOT_PASSWORD"], secure=False)
+                if client.bucket_exists(ns):
+                    for obj in client.list_objects(ns, recursive=True):
+                        client.remove_object(ns, obj.object_name)
+                    client.remove_bucket(ns)
+            print(f"Revoked OpenBao secrets/policies and MinIO IAM for {ns}")
+            PY

@@ -255,11 +255,11 @@ spec:
         parameters:
           - name: slug
       container:
-        image: minio/mc:latest
+        image: python:3.12-slim
         command: [sh, -c]
         env:
           - name: MINIO_ENDPOINT
-            value: "http://concierge-minio.concierge-platform.svc.cluster.local:9000"
+            value: "concierge-minio.concierge-platform.svc.cluster.local:9000"
           - name: MINIO_ROOT_USER
             valueFrom:
               secretKeyRef:
@@ -282,45 +282,61 @@ spec:
         args:
           - |
             set -e
-            NS="concierge-${SLUG}"
-            BUCKET="${NS}"
-            USER_AK="${NS}-sa"
-            USER_SK=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32)
+            pip install --no-cache-dir -q minio
+            python - <<'PY'
+            import json, os, secrets, tempfile, urllib.request
+            from minio import Minio
+            from minio.credentials import StaticProvider
+            from minio.minioadmin import MinioAdmin
 
-            mc --config-dir /tmp/.mc alias set admin "$MINIO_ENDPOINT" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"
-            mc --config-dir /tmp/.mc mb --ignore-existing "admin/${BUCKET}"
-            mc --config-dir /tmp/.mc mb --ignore-existing "admin/concierge-archives"
-            mc --config-dir /tmp/.mc version enable "admin/${BUCKET}" || true
+            slug = os.environ["SLUG"]
+            ns = f"concierge-{slug}"
+            endpoint = os.environ["MINIO_ENDPOINT"]
+            root_user = os.environ["MINIO_ROOT_USER"]
+            root_pass = os.environ["MINIO_ROOT_PASSWORD"]
 
-            cat <<EOF > /tmp/policy.json
-            {
-              "Version": "2012-10-17",
-              "Statement": [
-                {
-                  "Effect": "Allow",
-                  "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
-                  "Resource": ["arn:aws:s3:::${BUCKET}"]
-                },
-                {
-                  "Effect": "Allow",
-                  "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
-                  "Resource": ["arn:aws:s3:::${BUCKET}/*"]
-                }
-              ]
+            client = Minio(endpoint, access_key=root_user, secret_key=root_pass, secure=False)
+            for b in (ns, "concierge-archives"):
+                if not client.bucket_exists(b):
+                    client.make_bucket(b)
+
+            admin = MinioAdmin(endpoint, StaticProvider(root_user, root_pass), secure=False)
+            user_ak = f"{ns}-sa"
+            user_sk = secrets.token_urlsafe(24)
+            admin.user_add(user_ak, user_sk)
+
+            policy = {
+                "Version": "2012-10-17",
+                "Statement": [
+                    {
+                        "Effect": "Allow",
+                        "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+                        "Resource": [f"arn:aws:s3:::{ns}"],
+                    },
+                    {
+                        "Effect": "Allow",
+                        "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+                        "Resource": [f"arn:aws:s3:::{ns}/*"],
+                    },
+                ],
             }
-            EOF
+            policy_name = f"{ns}-bucket-policy"
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+                json.dump(policy, tf)
+                policy_file = tf.name
+            admin.policy_add(policy_name, policy_file)
+            admin.policy_set(policy_name, user=user_ak)
 
-            mc --config-dir /tmp/.mc admin user add admin "$USER_AK" "$USER_SK"
-            mc --config-dir /tmp/.mc admin policy create admin "${NS}-bucket-policy" /tmp/policy.json
-            mc --config-dir /tmp/.mc admin policy attach admin "${NS}-bucket-policy" --user "$USER_AK"
-
-            # Store scoped MinIO credentials in tenant's OpenBao path
-            curl -fsS -X POST \
-              -H "X-Vault-Token: ${OPENBAO_TOKEN}" \
-              -H "Content-Type: application/json" \
-              -d "{\"data\":{\"MINIO_ACCESS_KEY\":\"${USER_AK}\",\"MINIO_SECRET_KEY\":\"${USER_SK}\"}}" \
-              "${OPENBAO_ADDR}/v1/secret/data/concierge/${SLUG}/storage" >/dev/null
-            echo "Provisioned isolated MinIO bucket ${BUCKET} and scoped IAM user ${USER_AK}"
+            req = urllib.request.Request(
+                f"{os.environ['OPENBAO_ADDR']}/v1/secret/data/concierge/{slug}/storage",
+                data=json.dumps({"data": {"MINIO_ACCESS_KEY": user_ak, "MINIO_SECRET_KEY": user_sk}}).encode(),
+                method="POST",
+                headers={"X-Vault-Token": os.environ["OPENBAO_TOKEN"], "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=15):
+                pass
+            print(f"Provisioned isolated MinIO bucket {ns} and scoped IAM user {user_ak}")
+            PY
 
     - name: gitops-commit-step
       inputs:
