@@ -300,7 +300,7 @@ spec:
                 if not client.bucket_exists(b):
                     client.make_bucket(b)
 
-            admin = MinioAdmin(endpoint, StaticProvider(root_user, root_pass), secure=False)
+            admin = MinioAdmin(endpoint=endpoint, credentials=StaticProvider(root_user, root_pass), secure=False)
             user_ak = f"{ns}-sa"
             user_sk = secrets.token_urlsafe(24)
             admin.user_add(user_ak, user_sk)
