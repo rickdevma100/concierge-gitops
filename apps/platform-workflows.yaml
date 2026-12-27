@@ -1,7 +1,7 @@
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: platform-workflows
+  name: concierge-workflows
   namespace: argocd
   finalizers:
     - resources-finalizer.argocd.argoproj.io
@@ -24,7 +24,7 @@ spec:
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: platform-events
+  name: concierge-events
   namespace: argocd
   finalizers:
     - resources-finalizer.argocd.argoproj.io

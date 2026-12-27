@@ -1,7 +1,7 @@
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: platform-openbao
+  name: concierge-openbao
   namespace: argocd
   finalizers:
     - resources-finalizer.argocd.argoproj.io
@@ -22,11 +22,11 @@ spec:
             storageClass: microk8s-hostpath
           resources:
             requests:
-              cpu: 50m
-              memory: 192Mi
+              cpu: 25m
+              memory: 128Mi
             limits:
               cpu: 500m
-              memory: 512Mi
+              memory: 384Mi
         injector:
           enabled: false
   destination:
@@ -42,7 +42,7 @@ spec:
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: platform-external-secrets
+  name: concierge-external-secrets
   namespace: argocd
   finalizers:
     - resources-finalizer.argocd.argoproj.io
@@ -57,11 +57,27 @@ spec:
         installCRDs: true
         resources:
           requests:
-            cpu: 25m
-            memory: 96Mi
+            cpu: 20m
+            memory: 64Mi
           limits:
             cpu: 300m
-            memory: 256Mi
+            memory: 192Mi
+        webhook:
+          resources:
+            requests:
+              cpu: 10m
+              memory: 48Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+        certController:
+          resources:
+            requests:
+              cpu: 10m
+              memory: 48Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
   destination:
     server: https://kubernetes.default.svc
     namespace: external-secrets

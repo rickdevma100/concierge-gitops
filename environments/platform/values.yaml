@@ -3,7 +3,8 @@ baseDomain: concierge.example.com
 ingressClassName: public
 
 cloudflared:
-  enabled: true
+  # Enable after seeding CLOUDFLARE_TUNNEL_TOKEN into OpenBao secret/concierge/platform/runtime
+  enabled: false
   replicas: 1
 
 llmRouter:
@@ -13,10 +14,31 @@ llmRouter:
   defaultModel: "local-default"
   maxLocalConcurrency: 2
   perTenantMaxConcurrency: 1
+  resources:
+    requests:
+      cpu: 25m
+      memory: 96Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
 
 oauthRelay:
   enabled: true
   host: "auth.concierge.example.com"
+  resources:
+    requests:
+      cpu: 15m
+      memory: 48Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
 
 searxng:
   enabled: true
+  resources:
+    requests:
+      cpu: 25m
+      memory: 96Mi
+    limits:
+      cpu: 400m
+      memory: 384Mi

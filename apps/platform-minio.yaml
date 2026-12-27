@@ -1,7 +1,7 @@
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: platform-minio
+  name: concierge-minio
   namespace: argocd
   finalizers:
     - resources-finalizer.argocd.argoproj.io
@@ -22,11 +22,11 @@ spec:
           size: 25Gi
         resources:
           requests:
-            cpu: 50m
-            memory: 256Mi
+            cpu: 25m
+            memory: 192Mi
           limits:
             cpu: 500m
-            memory: 768Mi
+            memory: 512Mi
         podLabels:
           app: minio
   destination:
