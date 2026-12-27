@@ -1,0 +1,70 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: concierge-onboarder-sa
+  namespace: argo
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: concierge-onboarder-argo-role
+  namespace: argo
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflowtaskresults"]
+    verbs: ["create", "patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "patch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames:
+      - concierge-gitops-creds
+      - concierge-openbao-admin
+      - concierge-minio-admin
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: concierge-onboarder-argo-binding
+  namespace: argo
+subjects:
+  - kind: ServiceAccount
+    name: concierge-onboarder-sa
+    namespace: argo
+roleRef:
+  kind: Role
+  name: concierge-onboarder-argo-role
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: concierge-onboarder-cluster-role
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces", "pods", "pods/exec", "secrets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale", "statefulsets", "statefulsets/scale"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["appprojects", "applications"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: concierge-onboarder-cluster-binding
+subjects:
+  - kind: ServiceAccount
+    name: concierge-onboarder-sa
+    namespace: argo
+roleRef:
+  kind: ClusterRole
+  name: concierge-onboarder-cluster-role
+  apiGroup: rbac.authorization.k8s.io

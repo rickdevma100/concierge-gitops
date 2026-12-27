@@ -1,0 +1,43 @@
+# ApplicationSet #1: Runs inside concierge-platform to create each tenant's
+# isolated Namespace AND dedicated ArgoCD AppProject (with ZERO cluster-scoped permissions).
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: concierge-tenant-bootstrap
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: https://github.com/rickdevma100/concierge-gitops
+        revision: main
+        files:
+          - path: "environments/tenants/*/tenant.yaml"
+  template:
+    metadata:
+      name: "tenant-bootstrap-{{ .tenantSlug }}"
+      labels:
+        concierge.io/tenant: "{{ .tenantSlug }}"
+        concierge.io/layer: "bootstrap"
+    spec:
+      project: concierge-platform
+      sources:
+        - repoURL: ghcr.io/rickdevma100/concierge-charts
+          chart: concierge-tenant-bootstrap
+          targetRevision: 0.1.0
+          helm:
+            parameters:
+              - name: tenantSlug
+                value: "{{ .tenantSlug }}"
+              - name: tier
+                value: "{{ .tier }}"
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: argocd
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - ServerSideApply=true

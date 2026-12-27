@@ -1,0 +1,514 @@
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: onboard-concierge-tenant
+  namespace: argo
+spec:
+  serviceAccountName: concierge-onboarder-sa
+  podMetadata:
+    labels:
+      workflow-role: concierge-onboarder
+  entrypoint: onboard-pipeline
+  arguments:
+    parameters:
+      - name: tenant_slug
+        description: "DNS-1123 lowercase identifier, e.g., alice (creates namespace & AppProject concierge-alice)"
+      - name: client_name
+        description: "Client display name, e.g., Alice Sharma"
+      - name: client_email
+        description: "Client contact email"
+      - name: timezone
+        value: "Asia/Kolkata"
+      - name: city
+        value: "Bengaluru"
+      - name: currency
+        value: "INR"
+      - name: tier
+        value: "standard"
+        enum: ["standard", "pro"]
+      - name: base_domain
+        value: "concierge.example.com"
+      - name: telegram_bot_token
+        value: ""
+        description: "Client's dedicated Telegram BotFather token (stored only in OpenBao, never Git)"
+      - name: telegram_allowed_user_id
+        value: ""
+        description: "Client's numeric Telegram user ID to lock bot access"
+      - name: optional_cloud_llm_provider
+        value: ""
+      - name: optional_cloud_llm_key
+        value: ""
+
+  templates:
+    - name: onboard-pipeline
+      dag:
+        tasks:
+          - name: validate-inputs
+            template: validate-step
+            arguments:
+              parameters:
+                - name: tenant_slug
+                  value: "{{workflow.parameters.tenant_slug}}"
+                - name: tier
+                  value: "{{workflow.parameters.tier}}"
+
+          - name: provision-openbao
+            dependencies: [validate-inputs]
+            template: provision-openbao-step
+            arguments:
+              parameters:
+                - name: slug
+                  value: "{{tasks.validate-inputs.outputs.parameters.normalized_slug}}"
+                - name: telegram_bot_token
+                  value: "{{workflow.parameters.telegram_bot_token}}"
+                - name: telegram_allowed_user_id
+                  value: "{{workflow.parameters.telegram_allowed_user_id}}"
+                - name: optional_cloud_llm_provider
+                  value: "{{workflow.parameters.optional_cloud_llm_provider}}"
+                - name: optional_cloud_llm_key
+                  value: "{{workflow.parameters.optional_cloud_llm_key}}"
+
+          - name: provision-minio-bucket
+            dependencies: [validate-inputs]
+            template: provision-minio-step
+            arguments:
+              parameters:
+                - name: slug
+                  value: "{{tasks.validate-inputs.outputs.parameters.normalized_slug}}"
+
+          - name: commit-tenant-gitops
+            dependencies: [provision-openbao, provision-minio-bucket]
+            template: gitops-commit-step
+            arguments:
+              parameters:
+                - name: slug
+                  value: "{{tasks.validate-inputs.outputs.parameters.normalized_slug}}"
+                - name: client_name
+                  value: "{{workflow.parameters.client_name}}"
+                - name: timezone
+                  value: "{{workflow.parameters.timezone}}"
+                - name: city
+                  value: "{{workflow.parameters.city}}"
+                - name: currency
+                  value: "{{workflow.parameters.currency}}"
+                - name: tier
+                  value: "{{workflow.parameters.tier}}"
+                - name: base_domain
+                  value: "{{workflow.parameters.base_domain}}"
+                - name: cloud_fallback_enabled
+                  value: "{{tasks.provision-openbao.outputs.parameters.cloud_fallback_enabled}}"
+
+          - name: wait-silo-ready
+            dependencies: [commit-tenant-gitops]
+            template: wait-silo-ready-step
+            arguments:
+              parameters:
+                - name: slug
+                  value: "{{tasks.validate-inputs.outputs.parameters.normalized_slug}}"
+
+          - name: migrate-db-and-seed
+            dependencies: [wait-silo-ready]
+            template: migrate-db-step
+            arguments:
+              parameters:
+                - name: slug
+                  value: "{{tasks.validate-inputs.outputs.parameters.normalized_slug}}"
+
+          - name: smoke-test-and-notify
+            dependencies: [migrate-db-and-seed]
+            template: notify-step
+            arguments:
+              parameters:
+                - name: slug
+                  value: "{{tasks.validate-inputs.outputs.parameters.normalized_slug}}"
+                - name: base_domain
+                  value: "{{workflow.parameters.base_domain}}"
+
+    - name: validate-step
+      inputs:
+        parameters:
+          - name: tenant_slug
+          - name: tier
+      outputs:
+        parameters:
+          - name: normalized_slug
+            valueFrom:
+              path: /tmp/slug.txt
+      container:
+        image: alpine:3.20
+        command: [sh, -c]
+        args:
+          - |
+            set -e
+            SLUG=$(printf '%s' "{{inputs.parameters.tenant_slug}}" | tr '[:upper:]_' '[:lower:]-' | sed 's/[^a-z0-9-]//g; s/^-*//; s/-*$//')
+            if [ -z "$SLUG" ] || [ ${#SLUG} -gt 40 ]; then
+              echo "Invalid tenant_slug: '$SLUG'" >&2
+              exit 1
+            fi
+            printf '%s' "$SLUG" > /tmp/slug.txt
+            echo "Validated tenant slug: $SLUG (namespace/AppProject: concierge-${SLUG})"
+
+    - name: provision-openbao-step
+      inputs:
+        parameters:
+          - name: slug
+          - name: telegram_bot_token
+          - name: telegram_allowed_user_id
+          - name: optional_cloud_llm_provider
+          - name: optional_cloud_llm_key
+      outputs:
+        parameters:
+          - name: cloud_fallback_enabled
+            valueFrom:
+              path: /tmp/cloud_fallback.txt
+      container:
+        image: python:3.12-slim
+        command: [python, -c]
+        env:
+          - name: OPENBAO_ADDR
+            value: "http://openbao.concierge-platform.svc.cluster.local:8200"
+          - name: OPENBAO_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: concierge-openbao-admin
+                key: token
+          - name: SLUG
+            value: "{{inputs.parameters.slug}}"
+          - name: TG_TOKEN
+            value: "{{inputs.parameters.telegram_bot_token}}"
+          - name: TG_USER_ID
+            value: "{{inputs.parameters.telegram_allowed_user_id}}"
+          - name: CLOUD_PROVIDER
+            value: "{{inputs.parameters.optional_cloud_llm_provider}}"
+          - name: CLOUD_KEY
+            value: "{{inputs.parameters.optional_cloud_llm_key}}"
+        args:
+          - |
+            import base64, hashlib, hmac, json, os, secrets, urllib.request
+
+            addr = os.environ["OPENBAO_ADDR"].rstrip("/")
+            token = os.environ["OPENBAO_TOKEN"]
+            slug = os.environ["SLUG"]
+            ns = f"concierge-{slug}"
+
+            def bao(method, path, payload=None):
+                data = json.dumps(payload).encode() if payload is not None else None
+                req = urllib.request.Request(
+                    f"{addr}/v1/{path.lstrip('/')}",
+                    data=data,
+                    method=method,
+                    headers={"X-Vault-Token": token, "Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    body = resp.read().decode()
+                    return json.loads(body) if body else {}
+
+            # Fetch platform OAuth client ID/secret and HMAC secrets to copy scoped values for this tenant
+            platform_data = bao("GET", "secret/data/concierge/platform/runtime")["data"]["data"]
+            router_hmac = platform_data["LLM_ROUTER_HMAC_SECRET"]
+            oauth_hmac = platform_data["OAUTH_RELAY_HMAC_SECRET"]
+
+            # Mint signed LLM router tenant token: "<slug>.<hmac>"
+            tenant_sig = hmac.new(router_hmac.encode(), slug.encode(), hashlib.sha256).hexdigest()
+            llm_router_token = f"{slug}.{tenant_sig}"
+
+            # Generate 32-byte URL-safe Fernet key for encrypting client OAuth tokens in tenant Postgres
+            fernet_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+
+            cloud_enabled = "true" if (os.environ["CLOUD_PROVIDER"] and os.environ["CLOUD_KEY"]) else "false"
+            with open("/tmp/cloud_fallback.txt", "w") as f:
+                f.write(cloud_enabled)
+
+            runtime_secrets = {
+                "POSTGRES_PASSWORD": secrets.token_urlsafe(24),
+                "REDIS_PASSWORD": secrets.token_urlsafe(24),
+                "HERMES_DASHBOARD_TOKEN": secrets.token_urlsafe(32),
+                "MCP_INTERNAL_TOKEN": secrets.token_urlsafe(32),
+                "APPROVAL_HMAC_SECRET": secrets.token_urlsafe(32),
+                "OAUTH_DB_ENCRYPTION_KEY": fernet_key,
+                "OAUTH_RELAY_HMAC_SECRET": oauth_hmac,
+                "LLM_ROUTER_TENANT_TOKEN": llm_router_token,
+                "GOOGLE_OAUTH_CLIENT_ID": platform_data.get("GOOGLE_OAUTH_CLIENT_ID", ""),
+                "GOOGLE_OAUTH_CLIENT_SECRET": platform_data.get("GOOGLE_OAUTH_CLIENT_SECRET", ""),
+                "TELEGRAM_BOT_TOKEN": os.environ["TG_TOKEN"],
+                "TELEGRAM_ALLOWED_USER_ID": os.environ["TG_USER_ID"],
+                "CLOUD_LLM_PROVIDER": os.environ["CLOUD_PROVIDER"],
+                "CLOUD_LLM_API_KEY": os.environ["CLOUD_KEY"],
+            }
+            bao("POST", f"secret/data/concierge/{slug}/runtime", {"data": runtime_secrets})
+
+            # Strict per-tenant OpenBao policy (read-only on ONLY this tenant's KV subtree)
+            policy_hcl = f'path "secret/data/concierge/{slug}/*" {{\n  capabilities = ["read"]\n}}\n'
+            bao("PUT", f"sys/policies/acl/{ns}-read", {"policy": policy_hcl})
+
+            # Bind Kubernetes Auth role strictly to ServiceAccount eso-sa in namespace concierge-<slug>
+            bao("POST", f"auth/kubernetes/role/{ns}", {
+                "bound_service_account_names": ["eso-sa"],
+                "bound_service_account_namespaces": [ns],
+                "policies": [f"{ns}-read"],
+                "ttl": "1h",
+            })
+            print(f"Provisioned OpenBao KV, policy {ns}-read, and K8s auth role {ns}")
+
+    - name: provision-minio-step
+      inputs:
+        parameters:
+          - name: slug
+      container:
+        image: minio/mc:RELEASE.2025-02-21T16-00-46Z
+        command: [sh, -c]
+        env:
+          - name: MINIO_ENDPOINT
+            value: "http://minio.concierge-platform.svc.cluster.local:9000"
+          - name: MINIO_ROOT_USER
+            valueFrom:
+              secretKeyRef:
+                name: concierge-minio-admin
+                key: rootUser
+          - name: MINIO_ROOT_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: concierge-minio-admin
+                key: rootPassword
+          - name: OPENBAO_ADDR
+            value: "http://openbao.concierge-platform.svc.cluster.local:8200"
+          - name: OPENBAO_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: concierge-openbao-admin
+                key: token
+          - name: SLUG
+            value: "{{inputs.parameters.slug}}"
+        args:
+          - |
+            set -e
+            NS="concierge-${SLUG}"
+            BUCKET="${NS}"
+            USER_AK="${NS}-sa"
+            USER_SK=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32)
+
+            mc --config-dir /tmp/.mc alias set admin "$MINIO_ENDPOINT" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"
+            mc --config-dir /tmp/.mc mb --ignore-existing "admin/${BUCKET}"
+            mc --config-dir /tmp/.mc mb --ignore-existing "admin/concierge-archives"
+            mc --config-dir /tmp/.mc version enable "admin/${BUCKET}" || true
+
+            cat <<EOF > /tmp/policy.json
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+                  "Resource": ["arn:aws:s3:::${BUCKET}"]
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+                  "Resource": ["arn:aws:s3:::${BUCKET}/*"]
+                }
+              ]
+            }
+            EOF
+
+            mc --config-dir /tmp/.mc admin user add admin "$USER_AK" "$USER_SK"
+            mc --config-dir /tmp/.mc admin policy create admin "${NS}-bucket-policy" /tmp/policy.json
+            mc --config-dir /tmp/.mc admin policy attach admin "${NS}-bucket-policy" --user "$USER_AK"
+
+            # Store scoped MinIO credentials in tenant's OpenBao path
+            curl -fsS -X POST \
+              -H "X-Vault-Token: ${OPENBAO_TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d "{\"data\":{\"MINIO_ACCESS_KEY\":\"${USER_AK}\",\"MINIO_SECRET_KEY\":\"${USER_SK}\"}}" \
+              "${OPENBAO_ADDR}/v1/secret/data/concierge/${SLUG}/storage" >/dev/null
+            echo "Provisioned isolated MinIO bucket ${BUCKET} and scoped IAM user ${USER_AK}"
+
+    - name: gitops-commit-step
+      inputs:
+        parameters:
+          - name: slug
+          - name: client_name
+          - name: timezone
+          - name: city
+          - name: currency
+          - name: tier
+          - name: base_domain
+          - name: cloud_fallback_enabled
+      container:
+        image: alpine/git:2.45.2
+        command: [sh, -c]
+        env:
+          - name: GIT_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: concierge-gitops-creds
+                key: token
+        args:
+          - |
+            set -e
+            SLUG="{{inputs.parameters.slug}}"
+            TIER="{{inputs.parameters.tier}}"
+            BASE_DOMAIN="{{inputs.parameters.base_domain}}"
+
+            if [ "$TIER" = "pro" ]; then
+              REQ_CPU="4"; REQ_MEM="6Gi"; LIM_CPU="8"; LIM_MEM="12Gi"; PG_SIZE="25Gi"
+            else
+              REQ_CPU="2"; REQ_MEM="3Gi"; LIM_CPU="4"; LIM_MEM="6Gi"; PG_SIZE="10Gi"
+            fi
+
+            git clone "https://x-access-token:${GIT_TOKEN}@github.com/rickdevma100/concierge-gitops.git" /tmp/gitops
+            cd /tmp/gitops
+            mkdir -p "environments/tenants/${SLUG}"
+
+            cat <<EOF > "environments/tenants/${SLUG}/tenant.yaml"
+            tenantSlug: ${SLUG}
+            clientName: "{{inputs.parameters.client_name}}"
+            tier: ${TIER}
+            domain: "${SLUG}.${BASE_DOMAIN}"
+            createdBy: "onboard-concierge-tenant"
+            EOF
+
+            cat <<EOF > "environments/tenants/${SLUG}/values.yaml"
+            tenantSlug: ${SLUG}
+            clientName: "{{inputs.parameters.client_name}}"
+            timezone: "{{inputs.parameters.timezone}}"
+            tier: ${TIER}
+            baseDomain: ${BASE_DOMAIN}
+
+            ingress:
+              enabled: true
+              ingressClassName: public
+              host: "${SLUG}.${BASE_DOMAIN}"
+
+            storageClass: microk8s-hostpath
+
+            llm:
+              model: "local-default"
+              embeddingModel: "local-embed"
+              cloudFallbackEnabled: {{inputs.parameters.cloud_fallback_enabled}}
+
+            postgres:
+              storageSize: ${PG_SIZE}
+
+            modules:
+              productivity:
+                enabled: true
+              finance:
+                enabled: true
+                defaultCurrency: "{{inputs.parameters.currency}}"
+              research:
+                enabled: true
+              dailyLife:
+                enabled: true
+                morningBriefingCron: "0 8 * * *"
+                city: "{{inputs.parameters.city}}"
+              shopping:
+                enabled: false
+              homeAssistant:
+                enabled: false
+
+            quota:
+              requestsCpu: "${REQ_CPU}"
+              requestsMemory: "${REQ_MEM}"
+              limitsCpu: "${LIM_CPU}"
+              limitsMemory: "${LIM_MEM}"
+              pvcs: "5"
+            EOF
+
+            git config user.name "Concierge Onboarding Bot"
+            git config user.email "bot@concierge.example.com"
+            git add "environments/tenants/${SLUG}"
+            git diff --staged --quiet || git commit -m "feat(tenant): onboard concierge-${SLUG} (${TIER})"
+            git push origin main
+
+    - name: wait-silo-ready-step
+      inputs:
+        parameters:
+          - name: slug
+      container:
+        image: alpine:3.20
+        command: [sh, -c]
+        args:
+          - |
+            set -e
+            apk add --no-cache kubectl >/dev/null
+            NS="concierge-{{inputs.parameters.slug}}"
+            echo "Waiting for ArgoCD to reconcile AppProject/${NS} and Namespace/${NS}..."
+            for i in $(seq 1 45); do
+              if kubectl get appproject "$NS" -n argocd >/dev/null 2>&1 && kubectl get ns "$NS" >/dev/null 2>&1; then
+                break
+              fi
+              sleep 8
+            done
+            kubectl get appproject "$NS" -n argocd >/dev/null
+            kubectl get ns "$NS" >/dev/null
+
+            echo "Waiting for ExternalSecret tenant-runtime-secrets to sync..."
+            for i in $(seq 1 30); do
+              if kubectl get secret tenant-secrets -n "$NS" >/dev/null 2>&1; then
+                break
+              fi
+              sleep 5
+            done
+            kubectl get secret tenant-secrets -n "$NS" >/dev/null
+
+            kubectl rollout status statefulset/postgres -n "$NS" --timeout=300s
+            kubectl rollout status statefulset/redis -n "$NS" --timeout=180s
+            kubectl rollout status deployment/mcp-suite -n "$NS" --timeout=240s
+            kubectl rollout status statefulset/hermes -n "$NS" --timeout=300s
+
+    - name: migrate-db-step
+      inputs:
+        parameters:
+          - name: slug
+      container:
+        image: ghcr.io/rickdevma100/concierge-mcp-suite:latest
+        command: [sh, -c]
+        env:
+          - name: SLUG
+            value: "{{inputs.parameters.slug}}"
+          - name: OPENBAO_ADDR
+            value: "http://openbao.concierge-platform.svc.cluster.local:8200"
+          - name: OPENBAO_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: concierge-openbao-admin
+                key: token
+        args:
+          - |
+            set -e
+            python - <<'PY'
+            import json, os, subprocess, urllib.request
+            slug = os.environ["SLUG"]
+            req = urllib.request.Request(
+                f"{os.environ['OPENBAO_ADDR']}/v1/secret/data/concierge/{slug}/runtime",
+                headers={"X-Vault-Token": os.environ["OPENBAO_TOKEN"]},
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                pg_pw = json.loads(resp.read().decode())["data"]["data"]["POSTGRES_PASSWORD"]
+            env = os.environ.copy()
+            env["DATABASE_URL"] = f"postgresql://concierge:{pg_pw}@postgres.concierge-{slug}.svc.cluster.local:5432/concierge"
+            subprocess.run(["alembic", "-c", "/app/migrations/alembic.ini", "upgrade", "head"], env=env, check=True)
+            print(f"Alembic migrations applied cleanly for concierge-{slug}")
+            PY
+
+    - name: notify-step
+      inputs:
+        parameters:
+          - name: slug
+          - name: base_domain
+      container:
+        image: alpine:3.20
+        command: [sh, -c]
+        args:
+          - |
+            set -e
+            apk add --no-cache curl >/dev/null
+            NS="concierge-{{inputs.parameters.slug}}"
+            curl -fsS "http://mcp-suite.${NS}.svc.cluster.local:8000/healthz"
+            echo ""
+            echo "============================================================"
+            echo "Tenant onboarded successfully!"
+            echo "  Namespace & AppProject : ${NS}"
+            echo "  Web UI                 : https://{{inputs.parameters.slug}}.{{inputs.parameters.base_domain}}"
+            echo "  Connect Google OAuth   : https://{{inputs.parameters.slug}}.{{inputs.parameters.base_domain}}/connect/google"
+            echo "============================================================"

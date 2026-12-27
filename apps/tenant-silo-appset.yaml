@@ -1,0 +1,50 @@
+# ApplicationSet #2: Deploys each tenant's full concierge silo strictly inside
+# its own dedicated ArgoCD AppProject (concierge-<slug>) and Namespace (concierge-<slug>).
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: concierge-tenants
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: https://github.com/rickdevma100/concierge-gitops
+        revision: main
+        files:
+          - path: "environments/tenants/*/tenant.yaml"
+  template:
+    metadata:
+      name: "tenant-{{ .tenantSlug }}"
+      labels:
+        concierge.io/tenant: "{{ .tenantSlug }}"
+        concierge.io/layer: "silo"
+    spec:
+      # Each tenant runs in its OWN dedicated ArgoCD AppProject!
+      project: "concierge-{{ .tenantSlug }}"
+      sources:
+        - repoURL: ghcr.io/rickdevma100/concierge-charts
+          chart: concierge-silo
+          targetRevision: 0.1.0
+          helm:
+            valueFiles:
+              - "$values/environments/tenants/{{ .tenantSlug }}/values.yaml"
+        - repoURL: https://github.com/rickdevma100/concierge-gitops
+          targetRevision: main
+          ref: values
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "concierge-{{ .tenantSlug }}"
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        retry:
+          limit: 10
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m
+        syncOptions:
+          - ServerSideApply=true

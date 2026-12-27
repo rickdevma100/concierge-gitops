@@ -1,0 +1,227 @@
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: offboard-concierge-tenant
+  namespace: argo
+spec:
+  serviceAccountName: concierge-onboarder-sa
+  podMetadata:
+    labels:
+      workflow-role: concierge-onboarder
+  entrypoint: offboard-pipeline
+  arguments:
+    parameters:
+      - name: tenant_slug
+        description: "Tenant slug to offboard, e.g., alice"
+      - name: purge_minio_bucket
+        value: "false"
+        enum: ["false", "true"]
+        description: "Keep live bucket by default after archiving snapshot; set true to purge bucket too"
+
+  templates:
+    - name: offboard-pipeline
+      dag:
+        tasks:
+          - name: quiesce-tenant
+            template: quiesce-step
+            arguments:
+              parameters:
+                - name: slug
+                  value: "{{workflow.parameters.tenant_slug}}"
+
+          - name: archive-snapshot
+            dependencies: [quiesce-tenant]
+            template: archive-snapshot-step
+            arguments:
+              parameters:
+                - name: slug
+                  value: "{{workflow.parameters.tenant_slug}}"
+
+          - name: remove-tenant-gitops
+            dependencies: [archive-snapshot]
+            template: gitops-remove-step
+            arguments:
+              parameters:
+                - name: slug
+                  value: "{{workflow.parameters.tenant_slug}}"
+
+          - name: wait-argocd-prune
+            dependencies: [remove-tenant-gitops]
+            template: wait-prune-step
+            arguments:
+              parameters:
+                - name: slug
+                  value: "{{workflow.parameters.tenant_slug}}"
+
+          - name: revoke-external-state
+            dependencies: [wait-argocd-prune]
+            template: revoke-step
+            arguments:
+              parameters:
+                - name: slug
+                  value: "{{workflow.parameters.tenant_slug}}"
+                - name: purge_minio_bucket
+                  value: "{{workflow.parameters.purge_minio_bucket}}"
+
+    - name: quiesce-step
+      inputs:
+        parameters:
+          - name: slug
+      container:
+        image: alpine:3.20
+        command: [sh, -c]
+        args:
+          - |
+            set -e
+            apk add --no-cache kubectl >/dev/null
+            NS="concierge-{{inputs.parameters.slug}}"
+            kubectl scale statefulset/hermes -n "$NS" --replicas=0 || true
+            kubectl scale deployment/mcp-suite -n "$NS" --replicas=0 || true
+            echo "Quiesced Hermes and MCP Suite in ${NS}"
+
+    - name: archive-snapshot-step
+      inputs:
+        parameters:
+          - name: slug
+      container:
+        image: postgres:16-alpine
+        command: [sh, -c]
+        env:
+          - name: SLUG
+            value: "{{inputs.parameters.slug}}"
+          - name: OPENBAO_ADDR
+            value: "http://openbao.concierge-platform.svc.cluster.local:8200"
+          - name: OPENBAO_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: concierge-openbao-admin
+                key: token
+          - name: MINIO_ENDPOINT
+            value: "http://minio.concierge-platform.svc.cluster.local:9000"
+          - name: MINIO_ROOT_USER
+            valueFrom:
+              secretKeyRef:
+                name: concierge-minio-admin
+                key: rootUser
+          - name: MINIO_ROOT_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: concierge-minio-admin
+                key: rootPassword
+        args:
+          - |
+            set -e
+            apk add --no-cache curl jq >/dev/null
+            curl -fsSL https://dl.min.io/client/mc/release/linux-amd64/mc -o /tmp/mc
+            chmod +x /tmp/mc
+
+            NS="concierge-${SLUG}"
+            TS=$(date -u +%Y%m%dT%H%M%SZ)
+            PG_PW=$(curl -fsS -H "X-Vault-Token: ${OPENBAO_TOKEN}" \
+              "${OPENBAO_ADDR}/v1/secret/data/concierge/${SLUG}/runtime" | jq -r '.data.data.POSTGRES_PASSWORD')
+
+            PGPASSWORD="$PG_PW" pg_dump -h "postgres.${NS}.svc.cluster.local" -U concierge -d concierge -Fc -f "/tmp/final-pg-${TS}.dump"
+
+            /tmp/mc --config-dir /tmp/.mc alias set admin "$MINIO_ENDPOINT" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"
+            /tmp/mc --config-dir /tmp/.mc mb --ignore-existing admin/concierge-archives
+            /tmp/mc --config-dir /tmp/.mc cp "/tmp/final-pg-${TS}.dump" "admin/concierge-archives/${SLUG}/${TS}/postgres.dump"
+            /tmp/mc --config-dir /tmp/.mc mirror --overwrite "admin/${NS}" "admin/concierge-archives/${SLUG}/${TS}/bucket-mirror" || true
+            echo "Archived final snapshot to s3://concierge-archives/${SLUG}/${TS}/"
+
+    - name: gitops-remove-step
+      inputs:
+        parameters:
+          - name: slug
+      container:
+        image: alpine/git:2.45.2
+        command: [sh, -c]
+        env:
+          - name: GIT_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: concierge-gitops-creds
+                key: token
+        args:
+          - |
+            set -e
+            SLUG="{{inputs.parameters.slug}}"
+            git clone "https://x-access-token:${GIT_TOKEN}@github.com/rickdevma100/concierge-gitops.git" /tmp/gitops
+            cd /tmp/gitops
+            rm -rf "environments/tenants/${SLUG}"
+            git config user.name "Concierge Offboarding Bot"
+            git config user.email "bot@concierge.example.com"
+            git add -A
+            git diff --staged --quiet || git commit -m "chore(tenant): offboard concierge-${SLUG}"
+            git push origin main
+
+    - name: wait-prune-step
+      inputs:
+        parameters:
+          - name: slug
+      container:
+        image: alpine:3.20
+        command: [sh, -c]
+        args:
+          - |
+            set -e
+            apk add --no-cache kubectl >/dev/null
+            NS="concierge-{{inputs.parameters.slug}}"
+            for i in $(seq 1 45); do
+              if ! kubectl get ns "$NS" >/dev/null 2>&1 && ! kubectl get appproject "$NS" -n argocd >/dev/null 2>&1; then
+                echo "ArgoCD cleanly pruned Namespace/${NS} and AppProject/${NS}"
+                exit 0
+              fi
+              sleep 10
+            done
+            echo "Warning: namespace or AppProject still terminating" >&2
+
+    - name: revoke-step
+      inputs:
+        parameters:
+          - name: slug
+          - name: purge_minio_bucket
+      container:
+        image: minio/mc:RELEASE.2025-02-21T16-00-46Z
+        command: [sh, -c]
+        env:
+          - name: SLUG
+            value: "{{inputs.parameters.slug}}"
+          - name: PURGE_BUCKET
+            value: "{{inputs.parameters.purge_minio_bucket}}"
+          - name: OPENBAO_ADDR
+            value: "http://openbao.concierge-platform.svc.cluster.local:8200"
+          - name: OPENBAO_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: concierge-openbao-admin
+                key: token
+          - name: MINIO_ENDPOINT
+            value: "http://minio.concierge-platform.svc.cluster.local:9000"
+          - name: MINIO_ROOT_USER
+            valueFrom:
+              secretKeyRef:
+                name: concierge-minio-admin
+                key: rootUser
+          - name: MINIO_ROOT_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: concierge-minio-admin
+                key: rootPassword
+        args:
+          - |
+            set -e
+            NS="concierge-${SLUG}"
+            # Revoke OpenBao K8s auth role, policy, and KV metadata
+            curl -fsS -X DELETE -H "X-Vault-Token: ${OPENBAO_TOKEN}" "${OPENBAO_ADDR}/v1/auth/kubernetes/role/${NS}" || true
+            curl -fsS -X DELETE -H "X-Vault-Token: ${OPENBAO_TOKEN}" "${OPENBAO_ADDR}/v1/sys/policies/acl/${NS}-read" || true
+            curl -fsS -X DELETE -H "X-Vault-Token: ${OPENBAO_TOKEN}" "${OPENBAO_ADDR}/v1/secret/metadata/concierge/${SLUG}/runtime" || true
+            curl -fsS -X DELETE -H "X-Vault-Token: ${OPENBAO_TOKEN}" "${OPENBAO_ADDR}/v1/secret/metadata/concierge/${SLUG}/storage" || true
+
+            # Revoke MinIO scoped IAM user & policy
+            mc --config-dir /tmp/.mc alias set admin "$MINIO_ENDPOINT" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"
+            mc --config-dir /tmp/.mc admin user rm admin "${NS}-sa" || true
+            mc --config-dir /tmp/.mc admin policy rm admin "${NS}-bucket-policy" || true
+            if [ "$PURGE_BUCKET" = "true" ]; then
+              mc --config-dir /tmp/.mc rb --force "admin/${NS}" || true
+            fi
+            echo "Revoked OpenBao secrets/policies and MinIO IAM for ${NS}"

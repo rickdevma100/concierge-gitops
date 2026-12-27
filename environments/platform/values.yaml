@@ -1,0 +1,22 @@
+namespace: concierge-platform
+baseDomain: concierge.example.com
+ingressClassName: public
+
+cloudflared:
+  enabled: true
+  replicas: 1
+
+llmRouter:
+  enabled: true
+  localLlmBaseUrl: "http://192.168.2.1:9090/v1"
+  localEmbeddingBaseUrl: "http://192.168.2.1:9090/v1"
+  defaultModel: "local-default"
+  maxLocalConcurrency: 2
+  perTenantMaxConcurrency: 1
+
+oauthRelay:
+  enabled: true
+  host: "auth.concierge.example.com"
+
+searxng:
+  enabled: true

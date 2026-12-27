@@ -1,0 +1,60 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: concierge-tenant-lifecycle-sensor
+  namespace: argo-events
+spec:
+  template:
+    serviceAccountName: argo-events-sa
+  dependencies:
+    - name: onboard-dep
+      eventSourceName: concierge-tenant-webhook
+      eventName: onboard-tenant
+  triggers:
+    - template:
+        name: trigger-onboard-tenant
+        argoWorkflow:
+          operation: submit
+          source:
+            resource:
+              apiVersion: argoproj.io/v1alpha1
+              kind: Workflow
+              metadata:
+                generateName: onboard-tenant-
+                namespace: argo
+              spec:
+                workflowTemplateRef:
+                  name: onboard-concierge-tenant
+                arguments:
+                  parameters:
+                    - name: tenant_slug
+                      value: ""
+                    - name: client_name
+                      value: ""
+                    - name: client_email
+                      value: ""
+                    - name: timezone
+                      value: "Asia/Kolkata"
+                    - name: tier
+                      value: "standard"
+          parameters:
+            - src:
+                dependencyName: onboard-dep
+                dataKey: body.tenant_slug
+              dest: spec.arguments.parameters.0.value
+            - src:
+                dependencyName: onboard-dep
+                dataKey: body.client_name
+              dest: spec.arguments.parameters.1.value
+            - src:
+                dependencyName: onboard-dep
+                dataKey: body.client_email
+              dest: spec.arguments.parameters.2.value
+            - src:
+                dependencyName: onboard-dep
+                dataKey: body.timezone
+              dest: spec.arguments.parameters.3.value
+            - src:
+                dependencyName: onboard-dep
+                dataKey: body.tier
+              dest: spec.arguments.parameters.4.value

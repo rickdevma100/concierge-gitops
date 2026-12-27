@@ -1,0 +1,29 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-services
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: concierge-platform
+  sources:
+    - repoURL: ghcr.io/rickdevma100/concierge-charts
+      chart: concierge-platform
+      targetRevision: 0.1.0
+      helm:
+        valueFiles:
+          - $values/environments/platform/values.yaml
+    - repoURL: https://github.com/rickdevma100/concierge-gitops
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: concierge-platform
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
