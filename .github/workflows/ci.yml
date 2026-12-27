@@ -1,0 +1,42 @@
+name: Validate Concierge GitOps Manifests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate:
+    name: Validate YAML & Secret Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: pip install pyyaml
+
+      - name: Parse All YAML Manifests
+        run: |
+          python - <<'PY'
+          import glob, sys, yaml
+          files = sorted(glob.glob("**/*.yaml", recursive=True) + glob.glob("**/*.yml", recursive=True))
+          for f in files:
+              with open(f) as fh:
+                  docs = list(yaml.safe_load_all(fh))
+              print(f"OK ({len(docs)} docs): {f}")
+          PY
+
+      - name: Guard Against Plaintext Secrets in Tenant Values
+        run: |
+          if grep -rnE "(POSTGRES_PASSWORD|REDIS_PASSWORD|TELEGRAM_BOT_TOKEN|OAUTH_DB_ENCRYPTION_KEY|MINIO_SECRET_KEY|CLOUD_LLM_API_KEY):" environments/tenants/; then
+            echo "ERROR: Plaintext secret key detected under environments/tenants/! Store secrets only in OpenBao." >&2
+            exit 1
+          fi
+          echo "Secret hygiene check passed."
