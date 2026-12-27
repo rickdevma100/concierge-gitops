@@ -9,8 +9,7 @@ openbao:
   role: "concierge-platform"
 
 cloudflared:
-  # Enable after seeding CLOUDFLARE_TUNNEL_TOKEN into OpenBao secret/concierge/platform/runtime
-  enabled: false
+  enabled: true
   replicas: 1
 
 llmRouter:
