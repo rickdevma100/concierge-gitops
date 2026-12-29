@@ -10,7 +10,7 @@ spec:
   sources:
     - repoURL: ghcr.io/rickdevma100/concierge-charts
       chart: concierge-platform
-      targetRevision: 0.1.0
+      targetRevision: 0.2.0
       helm:
         valueFiles:
           - $values/environments/platform/values.yaml
