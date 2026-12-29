@@ -399,6 +399,7 @@ spec:
               enabled: true
               ingressClassName: public
               host: "${SLUG}.${BASE_DOMAIN}"
+              publicUrl: "https://${SLUG}.${BASE_DOMAIN}"
 
             storageClass: microk8s-hostpath
 
