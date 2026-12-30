@@ -228,6 +228,7 @@ spec:
                 "REDIS_PASSWORD": secrets.token_urlsafe(24),
                 "HERMES_DASHBOARD_TOKEN": secrets.token_urlsafe(32),
                 "MCP_INTERNAL_TOKEN": secrets.token_urlsafe(32),
+                "BROWSING_INGEST_TOKEN": secrets.token_urlsafe(32),
                 "APPROVAL_HMAC_SECRET": secrets.token_urlsafe(32),
                 "OAUTH_DB_ENCRYPTION_KEY": fernet_key,
                 "OAUTH_RELAY_HMAC_SECRET": oauth_hmac,
@@ -431,6 +432,11 @@ spec:
                 enabled: true
                 morningBriefingCron: "0 8 * * *"
                 city: "{{inputs.parameters.city}}"
+              browsing:
+                enabled: true
+                retentionDays: 180
+                fetchEnabled: true
+                denylistDomains: []
               shopping:
                 enabled: false
               homeAssistant:
