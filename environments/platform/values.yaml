@@ -1,20 +1,17 @@
 namespace: concierge-platform
 baseDomain: concierge.example.com
 ingressClassName: public
-
 openbao:
   server: "http://concierge-openbao.concierge-platform.svc.cluster.local:8200"
   kvPath: "secret"
   authMountPath: "kubernetes"
   role: "concierge-platform"
-
 cloudflared:
   enabled: false
   replicas: 1
   image:
     repository: cloudflare/cloudflared
     tag: latest
-
 llmRouter:
   enabled: true
   upstreamProvider: "openai"
@@ -30,7 +27,8 @@ llmRouter:
     limits:
       cpu: 500m
       memory: 256Mi
-
+  image:
+    tag: sha-d1f7ab0d0af4
 oauthRelay:
   enabled: true
   host: "auth.concierge.example.com"
@@ -41,7 +39,8 @@ oauthRelay:
     limits:
       cpu: 250m
       memory: 128Mi
-
+  image:
+    tag: sha-d1f7ab0d0af4
 searxng:
   enabled: true
   image:
