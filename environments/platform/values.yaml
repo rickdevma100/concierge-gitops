@@ -28,7 +28,7 @@ llmRouter:
       cpu: 500m
       memory: 256Mi
   image:
-    tag: sha-ee12377ff81e
+    tag: sha-f7c504cbd694
 oauthRelay:
   enabled: true
   host: "auth.concierge.example.com"
@@ -40,7 +40,7 @@ oauthRelay:
       cpu: 250m
       memory: 128Mi
   image:
-    tag: sha-ee12377ff81e
+    tag: sha-f7c504cbd694
 searxng:
   enabled: true
   image:
